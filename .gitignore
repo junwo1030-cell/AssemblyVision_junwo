@@ -1,22 +1,23 @@
-# 환경 / 캐시 / 임시
-.cache/
-.config/
-.locks/
-env/
-envs/
-tmp/
-logs/
+# 환경 / 캐시 / 임시 / 심볼릭 링크
+.cache
+.config
+.locks
+env
+envs
+tmp
+logs
 __pycache__/
 *.pyc
 *.pyo
 .env
 
-# 데이터 / 모델 / 외부 소스
-data/
-models/
-experiments/
-src/
-third_party/
+# 데이터 / 모델 / 외부 소스 (링크 포함)
+data
+models
+experiments
+scripts
+src
+third_party
 
 # 대용량 바이너리
 *.mp4
