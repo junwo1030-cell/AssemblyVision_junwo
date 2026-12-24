@@ -1,0 +1,20 @@
+# Step vocabulary for Engine A / B (free-order repeatable segmentation).
+# min_s and max_s are left out on purpose: they are derived per run from the
+# video (seg_a.min_factor, seg_a.max_factor). Set them here only for a process
+# with known standard times. Never set them from QiSens annotation data.
+
+[steps]
+use = true
+mode = "free"
+conf_min = 0.25        # 고정 임계값 (dynamic_conf = false일 때 사용)
+margin_min = 0.04      # 1등과 2등 확률 최소 격차
+min_dur_s = 5.0        # 최소 지속 시간 스무딩(초)
+dynamic_conf = false   # true로 두면 공정 개수(K)에 비례해 max(0.18, 1.5 / K)로 자동 계산
+step = [
+    { name = "Assembly / Disassembly" },
+    { name = "Rail Track Maintenance" },
+    { name = "Engine Oil Filling" },
+    { name = "Train Coupler Inspection" },
+    { name = "Metal Polishing and Cleaning" },
+    { name = "Welding" },
+]

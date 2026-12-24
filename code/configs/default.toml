@@ -1,0 +1,348 @@
+# AssemblyVision default configuration (LLD 3.0.5).
+# Every parameter lives here with its default. Later layers (gpu.toml, steps.toml,
+# run_config.toml, command line) may only override keys that exist in this file.
+
+[run]
+seed = 42
+progress_every_s = 2.0       # longest time between progress lines (s)
+
+[profile]
+# Stage profiler (Week 10): per stage times, the pose breakdown and GPU samples in manifest["profile"].
+enabled = false              # tools/exp turns it on for experiments
+gpu_sample_s = 0.5           # nvidia-smi query interval (s)
+
+[paths]
+# Relative to ~/AssemblyVision. QiSens runs write only under qisens_root,
+# public runs only under public_root (CLAUDE.md data layout).
+qisens_root = "data/qisens"
+public_root = "data/public"
+models_dir = "models"
+
+[ingest]
+max_fps = 30                 # cap of the constant frame rate (frames/s)
+default_fps = 25             # used if the source fps cannot be read (frames/s)
+crf = 18                     # x264 quality of cfr.mp4, lower is better
+min_duration_s = 60.0        # shortest video that can be split (s)
+disk_factor = 3.0            # free disk needed before transcoding (x file size)
+vfr_tolerance_ms = 1.0       # largest frame interval deviation still treated as constant (ms)
+
+[split]
+train_frac = 0.60
+val_frac = 0.10
+
+[shots]
+cut_threshold = 25.0         # PySceneDetect ContentDetector threshold (tuned on shots_tune_480p30: 15 to 35 all perfect)
+min_shot_s = 1.0             # shorter shots merge into the previous one (s)
+fixed_motion_max = 0.002     # fixed if the 90th percentile background motion is below this (fraction of width)
+motion_pairs = 20            # frame pairs for the background motion
+motion_pair_s = 0.5          # time between the two frames of a pair (s)
+downscale = 0                # cut detection frame downscale factor; 0 = PySceneDetect automatic (default)
+motion_seek = false          # true: the motion pairs are read by seeking, not by decoding the whole video
+parallel = true              # shot detection runs in a thread while the pose pass starts (needs pose.reference_in_pass); equivalent, w10-shots-par
+
+[pose]
+# Default since 2026-11-08 (Khurshid): the w10-best-b8 settings (batch 8, TF32, prefetch, reference
+# frames in the pose pass, tracking overlapped, NVENC overlay in 4 workers). It is ABOVE the noise floor
+# of experiments/INDEX.md (pose and track drift, idle share 7 %); Engine A steps, NULL decisions and
+# flags are identical. The QiSens run w10-qisens-b8 decides whether it stays. Accuracy checks use
+# configs/reference.toml (batch 1, strict FP32).
+variant = "x"                # YOLO26 pose variant: n, s, m, l or x (x FP32: 67 fps on the A5000, Week 9 benchmark)
+fallback_variant = "s"       # used once when the GPU runs out of memory ("" = none)
+imgsz = 640                  # inference size (px)
+det_conf_min = 0.10          # detector threshold, low so the tracker can use weak detections
+ref_conf_min = 0.50          # threshold for the reference frame
+ref_search_s = 5.0           # seconds scanned for a reference frame
+half = false                 # FP32; FP16 gave no speedup on the A5000 (Week 9 benchmark) and its accuracy cost is unmeasured.
+                             # true asks for FP16, used only on tensor core GPUs (compute capability >= 7.0)
+tf32 = true                  # true: PyTorch default (cuDNN convolutions in TF32 on Ampere, matmul in FP32);
+                             # false: strict FP32 (TF32 off for convolutions and matmul). FP16 runs ignore it.
+hand_crop_margin = 0.15      # margin added to the box for RTMW
+batch = 8                    # frames per inference call (default since w10-best-b8); 1 = one frame at a time (configs/reference.toml)
+decode = "prefetch"          # frame reader of the pose pass: opencv, prefetch (reader thread) or ffmpeg_cuda (NVDEC)
+prefetch_frames = 64         # frames queued ahead by the prefetch and ffmpeg_cuda readers
+reference_in_pass = true     # true: reference frames are taken from the pose pass (no second decode of the video)
+overlap_stages = true        # preprocessing and postprocessing run in threads around inference (bounded queues); equivalent, w10-overlap-stages
+
+[track]
+algorithm = "bytetrack"
+high_thresh = 0.25           # first association; ByteTrack high score band
+low_thresh = 0.10            # second association only (low to high band); never starts a track
+new_thresh = 0.25            # a new track starts only at or above this score
+match_thresh = 0.80          # IoU based matching threshold
+buffer_s = 1.0               # longest gap in which identity is kept (s)
+min_track_s = 1.0            # shorter tracks are not stored (s)
+auto_subject_min_coverage = 0.30   # automatic subject only if the longest track covers this share of the shot
+dup_suppress = true          # drop duplicate partial skeletons of one worker before tracking
+dup_iou = 0.70               # duplicate if IoU with a higher scoring box is at least this
+dup_contain = 0.80           # or if the smaller box lies this much inside the other ...
+dup_kp_agree = 0.60          # ... and this share of the shared keypoints coincide
+dup_kp_conf = 0.30           # keypoints at or above this confidence count as shared
+dup_kp_dist = 0.10           # coincide = closer than this fraction of the smaller box diagonal
+overlap_pose = true          # true: each shot is tracked in a worker process while pose goes on (needs pose.reference_in_pass)
+
+[clean]
+body_conf_min = 0.30         # keypoints below this become NaN (LLD 3.6)
+gap_max_s = 0.5              # longest gap that is interpolated (never counted as measured) (s)
+sg_window_s = 0.33           # Savitzky Golay window, made odd in frames (s)
+sg_order = 2                 # Savitzky Golay polynomial order
+
+[seg_a]
+engine = "B zero shot"       # step engine: "B zero shot" (B v1 plus the zero shot phase likelihood of SigLIP 2 and Qwen3 VL, equal weights 1; w11-qisens-zero-shot), "B v1" (Engine B v1 with the DP decoder: embed_weight 0.2, embed_window_s 30, engine_b.model v1; w10-engine-b-embed), "A" (the frozen Engine A rules, baseline), "custom" (the keys below as set)
+phase_solver = "dp"          # "dp" = best global boundary choice, "forward" = LLD forward walk
+min_factor = 0.25            # phase min_s = min_factor * T / K (T = first to last frame with a person)
+max_factor = 2.5             # phase max_s = max_factor * T / K
+pause_energy = 0.15          # motion energy below this is still (torso lengths/s)
+pause_min_s = 0.8            # shortest pause (s)
+long_pause_s = 5.0           # pause that counts as phase boundary evidence (s)
+cut_pause_window_s = 2.0     # a long pause this close to a cut makes the cut stronger (s)
+no_person_min_s = 1.5        # stretch without any stored track that counts as evidence (s)
+fallback_pause_min_s = 1.5   # pause that cuts a segment when no vocabulary exists (s)
+other_min_s = 1.0            # shorter stretches between steps join the previous step (s)
+strength_no_person = 1.0     # evidence strengths used by both solvers
+strength_cut_pause = 0.6
+strength_pause = 0.4
+strength_cut = 0.2
+activity_change = false      # add the subject activity change to cut, cut_pause and pause candidates
+ac_weight = 0.4              # strength += ac_weight * change (0 to 1); fixed before any QiSens result, see rules.py
+ac_window_s = 10.0           # window before and after a candidate compared for the change (s)
+engine_b_weight = 0.0        # strength += engine_b_weight * Engine B evidence (0 to 1); 0 = off, results unchanged
+engine_b_window_s = 1.0      # a candidate's Engine B evidence: the highest pooled probability within this time of it (s)
+engine_b_norm = "max"        # "max": pooled probability divided by its maximum in the active span; "none": as it is
+engine_b_candidates = false  # true: peaks of the pooled probability become extra point candidates (kind engine_b)
+embed_weight = 0.0           # Engine B v1 phase level term: strength += embed_weight * change score (0 to 1); 0 = off
+embed_window_s = 30.0        # chosen on public runs before any QiSens result (experiments/w10-engine-b-embed); change score at t: distance of the mean embedding over this window before t and after t (s)
+start_detect = false         # true: phase 1 starts at the first sustained subject activity, not at the first person frame
+start_sustain_s = 10.0       # sustained = in a window this long from t, ...
+start_active_share = 0.6     # ... at least this share of frames moves (motion energy >= pause_energy)
+start_max_share = 0.25       # the intro found may be at most this share of the active span (else no intro)
+start_min_intro_s = 10.0     # a still start shorter than this is not an intro (both public clips, which have none, stay unchanged)
+# Zero shot phase likelihood (Week 11): siglip.npz and vlm.npz of the run; all 0 = off
+siglip_weight = 0.0          # weight of the SigLIP 2 full frame phase log likelihood (per minute)
+siglip_crop_weight = 0.0     # weight of the SigLIP 2 subject crop phase log likelihood (per minute)
+vlm_weight = 0.0             # weight of the Qwen3 VL phase log likelihood (per minute)
+siglip_temp = 0.01           # softmax temperature over the cosine similarities of the phases
+shot_smooth = false          # true: average the phase scores within each camera shot before the DP
+# Intro and outro detector (Week 11, docs_team/intro_detector.md): before the DP, off by default
+intro_detect = false         # true: work starts and ends where the motion energy reaches the video's own working level
+intro_k = 1.0                # active frame: smoothed energy >= median - intro_k * MAD (over the frames with a subject)
+intro_smooth_s = 2.0         # moving mean of the energy before the threshold (s)
+intro_sustain_s = 10.0       # start of work: the first frame from which ...
+intro_active_share = 0.6     # ... at least this share of the next intro_sustain_s is active (the same backwards for the end)
+intro_min_s = 3.0            # a shorter intro or outro is not one
+intro_max_share = 0.25       # an intro or outro is at most this share of the active span
+# Engine B decoder (Week 10, experiments/w10-engine-b-v2/rule.md); all off by default
+visual_weight = 0.0          # strength += visual_weight * the visual change score (needs visual.npz in the run; 0 = off)
+visual_window_s = 20.0       # visual change score at t: distance of the mean embedding over this window before t and after t (s)
+engine_a_scale = 1.0         # multiplier on the base strength of every Engine A candidate (0 = Engine B's evidence alone)
+embed_candidates = false     # true: peaks of the embedding change score become DP candidates (needs embed_weight > 0)
+embed_peak_min = 0.2         # a change score peak (divided by its maximum in the active span) at least this high
+embed_peak_gap_s = 5.0       # change score peaks at least this far apart (s)
+refine_window_s = 0.0        # > 0: each phase boundary moves to the strongest boundary head peak within this many s (0 = off)
+other_ends = false           # true: an optional other segment before the first and after the last phase (intro, outro)
+other_max_s = 30.0           # the longest intro or outro (s)
+other_min_strength = 0.15    # an intro or outro boundary needs a candidate at least this strong (also with other_class)
+other_class = true          # true: the zero shot scorers get an extra class "no work in progress" (docs_team/
+                             # phase_descriptions_other.md), allowed only as an intro before the first and an outro after the last phase
+other_class_max_share = 0.3  # the longest intro or outro of other_class (share of the span with a person)
+
+[steps]
+# The vocabulary lives in configs/steps.toml (LLD 3.0.5); this is the empty default.
+use = true                   # false = pause based segment_1..n fallback (AV-SEG-003)
+mode = "free"             # phases in this order, each at most once, never backwards "free", "ordered"
+conf_min = 0.25              # 고정 임계값 (dynamic_conf = false일 때 사용)
+margin_min = 0.04            # 1등과 2등 확률 최소 격차
+min_dur_s = 5.0              # 최소 지속 시간 스무딩(초)
+dynamic_conf = false         # true면 공정 개수(K)에 비례해 max(0.18, 1.5 / K)로 자동 계산
+step = []                    # [{name, min_s?, max_s?}, ...]; limits default to the derived ones
+
+[eval]
+seg_fps = 15                 # frame sampling for frame accuracy, edit and F1 (frames/s)
+kappa_fps = 5                # frame sampling for Cohen's kappa (frames/s)
+overlaps = [0.10, 0.25, 0.50]   # IoU thresholds of the segmental F1
+label = ""                   # written into eval.json when set, e.g. "after error analysis, not blind"
+
+[datasets]
+# Public datasets for Engine B (Week 10): data/public/datasets/<name>/ only.
+root = "data/public/datasets"
+split_seed = 42              # seeded subject splits (experiments/datasets/*_splits.json)
+cross_subject_test = 0.3     # share of subjects held out (HA4M benchmark: 70/30, no operator in both)
+max_transfer_gb = 5.0        # larger downloads need --yes (approval) in tools/fetch_dataset
+request_interval_s = 3.0     # pause between two requests to the dataset server (one stream only)
+backoff_start_s = 60.0       # first wait after HTTP 429/503 without Retry-After, doubled each time
+backoff_max_s = 1800.0       # longest wait after HTTP 429/503
+limited_retries = 8          # 429/503 waits before a request counts as failed
+
+[boundaries]
+# Targets of the taxonomy free boundary scorer (Engine B).
+tol_s = 0.2                  # a frame is positive within this time of an (action, repetition) change
+ignore_dont_care = false     # true: label 0 frames are merged into the action before them (ablation)
+dont_care_label = 0          # HA4M "don't care" action id
+
+[engine_b]
+# Engine B data (Week 10): HA4M Kinect 2D colour joints mapped to COCO 17, in the body frame
+# of the reach heatmap (mid hip origin, hip to shoulder axis up, torso lengths). The
+# augmentation makes the clean Kinect joints look like YOLO26 output (train only).
+augment = true
+jitter_torso = 0.03          # Gaussian joint jitter, sigma in torso lengths, scaled per joint by the COCO sigmas
+joint_dropout = 0.05         # chance that a joint is missing in a frame
+frame_dropout = 0.02         # chance that the whole person is missing in a frame (missed detection)
+conf_visible = 0.9           # keypoint confidence given to a Kinect "visible" joint (0.67)
+conf_predicted = 0.4         # keypoint confidence given to a Kinect "predicted / occluded" joint (0.33)
+conf_noise = 0.1             # Gaussian noise added to that confidence (clipped to 0..1)
+aug_seed = 42
+# Model (analysis/segmentation/boundary_tcn.py): MS TCN, per frame boundary probability at model_fps.
+model = "engine_b/w10-engine-b-v0.pt"   # weights under models/ for Engine A's evidence term (read only when seg_a.engine_b_weight > 0)
+model_fps = 10               # time base of the model (frames sampled at k / model_fps)
+stages = 2                   # stage 1 on the features, later stages refine the probability of the stage before
+layers = 10                  # dilated residual layers per stage (dilation 1, 2, 4, ...; 2047 steps receptive field)
+channels = 64
+dropout = 0.5
+epochs = 60
+lr = 0.0005                  # Adam
+weight_decay = 0.0
+batch_videos = 8             # videos per batch (padded and masked)
+crop_s = 120.0               # training crop length (s); videos longer than this are cropped at random
+pos_weight = 0.0             # BCE weight of the positives; 0 = negatives / positives of the training targets
+train_seed = 42
+peak_threshold = 0.5         # boundary = local maximum of the probability at or above this
+peak_min_gap_s = 0.5         # peaks closer than this are merged (the higher stays)
+eval_tols_s = [0.2, 0.5]     # boundary F1 tolerances (s)
+action_weight = 0.0          # v1 multitask: loss = boundary BCE + action_weight * action cross entropy; 0 = v0 (boundary only)
+n_actions = 12               # HA4M actions 1..12 (label 0, don't care, is left out of the action loss)
+hip_calibration = false      # true: Kinect joints moved by the mean YOLO26 x offset per joint (both labs) before the features
+calibration_from = "w10-ha4m-domain-gap"   # the domain gap experiment whose per joint offsets are used
+video_norm = false           # true: the embedding is z scored per dimension within each video (no labels), then unit length
+contrast_weight = 0.0        # v2: weight of the supervised contrastive loss on window embeddings (0 = v1 recipe)
+contrast_window_s = 4.0      # v2: window length of the window embeddings (s)
+contrast_temp = 0.1          # v2: temperature of the contrastive loss
+candidates = "engine_a"      # DP candidates of Engine B: "engine_a" = only Engine A's (pauses, cuts, no_person); "dense" = their
+                             # union with a grid every candidate_step_s (strength from the change score; acts with seg_a.embed_weight > 0;
+                             # the presets "B v1 dense", "B v1 selected", "B v2": public benchmark only, not better on QiSens)
+candidate_step_s = 1.0       # grid step of the dense candidates (s)
+pool_s = 30.0                # moving average of the probability before it becomes DP evidence (s; 0 = none);
+                             # 30 chosen on public runs before any QiSens result (experiments/w10-engine-b-pool)
+
+[visual]
+# Visual scene features (Week 11, docs_team/visual_features.md): DINOv2 ViT S/14, tools/visual_embed.py
+fps = 2.0                    # sampled frames per second
+input_px = 224               # short side scaled to this, centre crop to a square
+batch = 64
+half = false                 # true: FP16 on the GPU
+
+[zero_shot]
+# Zero shot phase scores (Week 11, analysis/zero_shot.py): a full run makes siglip.npz and vlm.npz when the
+# step engine uses them (seg_a.siglip_weight, siglip_crop_weight or vlm_weight > 0, e.g. "B zero shot")
+phases = "qisens"            # phase descriptions: "qisens" (docs_team/phase_descriptions.md), "ikea_asm:<furniture>" or "file:<path>"
+in_pipeline = true           # false: the run reads the files made by tools/siglip_scores.py and vlm_scores.py
+siglip_fps = 1.0             # SigLIP 2 samples per second (full frame and subject crop; w11-siglip-speed, 2.0 before)
+siglip_max_px = 1280         # long side of the sampled frames (px)
+siglip_pad = 0.2             # padding of the subject crop on every side (share of the box)
+vlm_gpu = 1                  # GPU of llama-server (RTX A4000, bus 03:00), under .locks/gpu<N>.lock
+vlm_port = 8091              # llama-server port on 127.0.0.1
+vlm_slots = 4                # parallel llama-server slots and requests (w11-vlm-speed)
+vlm_window_s = 3.0           # one VLM request every window_s seconds (w11-vlm-speed; 2.0 in the 93.20 QiSens run)
+vlm_frames = 2               # frames per request, evenly over the window (w11-vlm-speed; 4 in the 93.20 QiSens run)
+vlm_px = 448                 # long side of the frames sent to the VLM (px)
+vlm_seed = 42                # llama-server and request seed (decoding is greedy, temperature 0)
+vlm_cache_prompt = true      # false: no reuse of a cached prompt prefix between requests
+vlm_parallel = true          # true: the VLM runs during the pose pass, false: after tracking
+vlm_file = "vlm.npz"         # the VLM scores file the decoder reads (benchmarks of other settings use other names)
+siglip_file = "siglip.npz"   # the SigLIP scores file the decoder reads (the same for benchmarks)
+
+[body3d]
+# World grounded 3D body per shot with GVHMR (Week 11, assemblyvision/body3d; envs/gvhmr; non commercial research)
+enabled = false              # true: a full run adds the body3d stage after tracking (or run tools/body3d.py later)
+gpu = 0                      # GPU of the GVHMR worker, under .locks/gpu<N>.lock
+min_piece_s = 2.0            # shortest stretch of a shot with the subject that is reconstructed (s)
+max_gap_s = 1.0              # longer gaps without the subject split a shot into pieces (s)
+chunk = 128                  # frames read into memory at a time
+
+[scene4d]
+# The scene of each shot part as coloured points with Pi3 (Week 11, assemblyvision/scene4d; envs/scene4d; BSD-2-Clause)
+enabled = false              # true: a full run adds the scene4d stage after body3d (or run tools/scene4d.py later)
+gpu = 1                      # GPU of the Pi3 worker (GPU1 unless GPU0 is free), under .locks/gpu<N>.lock
+fps = 6.0                    # sampled frames per second
+chunk = 80                   # frames per Pi3 call (about 11 GB on the A4000); longer parts go in overlapping chunks
+overlap = 12                 # frames shared by two chunks, for the similarity transform between them
+max_bg_points = 150000       # the static background, voxel downsampled to at most this many points
+person_points = 2500         # points of the person per sampled frame
+model = "pi3"                # pi3 (BSD-2-Clause), pi3x, vggt or fusion (the last three CC BY-NC 4.0; rules w11-scene4d-quality, w11-scene4d-fusion)
+conf_drop = 0.35             # per frame, the least confident share of the pixels is left out (and conf < 0.3 always)
+edge_rtol = 0.03             # points at a depth jump of more than 3 % to a neighbour pixel are left out
+voxel_div = 700              # background voxel = median depth / voxel_div, grown until max_bg_points
+
+[motion]
+# MotionAnalyzer (LLD 3.7). Add "gaze" to enabled for the rough gaze direction (FR-MOTION-08, Want).
+enabled = ["duration", "path", "back_bending", "repetition", "hand_travel", "two_hand", "idle"]
+angle_bands = [20.0, 45.0, 60.0]   # trunk angle band edges B0 | B1 | B2 | B3 (deg)
+cov_min = 0.50               # below this share of measured frames a metric is NULL (AV-MOT-001)
+path_hz = 5                  # sampling of the stored mid hip path (samples/s)
+jitter_torso = 0.005         # wrist steps below this count as zero (torso lengths/frame)
+rep_lag_min_s = 0.4          # repetition periods searched (s)
+rep_lag_max_s = 2.0
+rep_window_s = 10.0          # autocorrelation window (s)
+rep_hop_s = 5.0              # window step (s)
+rep_acf_min = 0.5            # a window is periodic if its autocorrelation peak reaches this
+idle_energy = 0.15           # idle below this motion energy (torso lengths/s)
+idle_min_s = 1.0             # shortest idle stretch (s)
+foreshort_ratio = 0.6        # torso shorter than this share of the shot's 90th percentile is foreshortened
+view_limited_share = 0.30    # flag view_limited above this share of foreshortened frames
+hand_active = 0.3            # a hand is active at or above this wrist speed relative to the hip (torso lengths/s)
+gaze_conf_min = 0.5          # face keypoints below this are not used for gaze
+gaze_yaw = 0.3               # |nose offset from the eye midpoint| / eye distance above this is left or right
+gaze_down_torso = 0.10       # nose this far below the ears (torso lengths) is looking down
+stream_rep_every_s = 1.0     # live: repetition is recomputed this often (s)
+stream_torso_s = 10.0        # live: running median of the torso length over this time (s)
+
+[heatmap]
+cell_m = 0.10                # grid cell with a floor scale (m)
+cell_px = 20                 # grid cell without a floor scale (px)
+min_samples = 30             # fewer path samples give no heatmap
+
+[gpu]
+pose = 0                    # RTX A5000 24 GB, Ampere (PCI bus order, bus 01:00)
+
+[overlay]
+kp_conf_min = 0.30           # keypoints below this are drawn faded (display only)
+max_width = 1920             # overlay is scaled down to this width (px)
+crf = 20                     # x264 quality of the overlay video
+enabled = true               # false skips the overlay video (like --no-overlay)
+encoder = "libx264"       # libx264 or h264_nvenc (GPU encoder of the pose GPU)
+workers = 4                  # >1: the frame range is rendered in this many parallel chunks, joined without re-encoding
+
+[ui]
+# host: "127.0.0.1" (this computer only, the default), a private address of this server, or "0.0.0.0" (every
+# network interface, reachable from outside; the mentor's decision of 2026-11-15). Any host other than localhost
+# needs a login user (tools/ui_users.py). --host and --port of ui/app.py override these. share=False is fixed.
+host = "127.0.0.1"
+port = 7860                  # 7860 to 7869
+poll_s = 2.0                 # status poll interval of the Run tab (s)
+max_upload_mb = 4096         # largest upload accepted (MB)
+
+[live]
+gpu = 1                      # RTX A4000 16 GB, Ampere (PCI bus order, bus 03:00); batch pose stays on gpu.pose
+half = true                  # FP16 on the A4000
+pose_model = "yolo26s-pose.pt"
+input_px = 640               # longest side of the frame given to the model (px)
+det_conf = 0.25              # person detection threshold
+kp_conf_min = 0.30           # keypoint threshold for events, angles and smoothing
+stream_every_s = 0.04        # the browser offers a frame this often (s), 25 fps at most
+rate_steps = [25, 20, 15, 10]   # frames per second the session accepts; it steps down this list ...
+rate_p95_ms = 150.0          # ... when the server delay p95 (last 3 s) is above this (ms)
+rate_drop_max = 0.25         # ... or this share of the frames was dropped (replaced unprocessed)
+rate_hold_s = 3.0            # at least this long between two rate changes (s)
+rate_up_s = 10.0             # good this long (p95 under half the limit, few drops): one step up again (s)
+zone_hold_s = 0.2            # a wrist must stay in or out this long to change zone state (s)
+one_euro_min_cutoff = 1.0    # One Euro filter on every keypoint coordinate (Hz)
+one_euro_beta = 0.007
+one_euro_d_cutoff = 1.0      # (Hz)
+lost_s = 3.0                 # subject or camera unseen this long: open steps close as lost (s)
+idle_stop_s = 120.0          # no frame this long ends the session (s; LLD 10, longer to survive a reload)
+max_session_s = 1800.0       # longest session (s)
+rec_fps = 10                 # frame rate of the recording
+min_free_mb = 1500           # free GPU memory needed to start (MB)
+warn_fps = 5.0               # panel warning below this processed frame rate
+default_template = "workbench"
+model_keep_s = 600.0         # the model is released after this long without a session (s)
+lift_knee_conf = 0.5         # combined live view: a leg (hip, knee, ankle) counts as seen at this confidence
+lift_knee_seen = 0.6         # ... and a lift counts only when the knee was seen in this share of its frames

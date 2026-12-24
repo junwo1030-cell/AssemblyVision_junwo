@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.mp4
+*.pt
+*.onnx
+*.bin
+*.gguf
+runs/
+data/
+logs/

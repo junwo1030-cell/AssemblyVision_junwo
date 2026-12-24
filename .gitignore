@@ -1,0 +1,27 @@
+# 환경 / 캐시 / 임시
+.cache/
+.config/
+.locks/
+env/
+envs/
+tmp/
+logs/
+__pycache__/
+*.pyc
+*.pyo
+.env
+
+# 데이터 / 모델 / 외부 소스
+data/
+models/
+experiments/
+src/
+third_party/
+
+# 대용량 바이너리
+*.mp4
+*.pt
+*.onnx
+*.bin
+*.gguf
+*.npz
